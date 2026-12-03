@@ -496,9 +496,47 @@ public class AmoCrmService
         }
     }
 
+    // Собственные номера компании, исключаемые из поиска контакта/сделки
+    // (CompanyNumbers:Excluded, env CompanyNumbers__Excluded, через запятую,
+    // в любом формате — сравниваются последние 10 цифр, см. NormalizePhone).
+    // По умолчанию пусто — поведение как раньше. Читается при каждом
+    // обращении, как и MissedCallsProcessResults.
+    private HashSet<string> ExcludedCompanyNumbers
+    {
+        get
+        {
+            var raw = _configuration["CompanyNumbers:Excluded"];
+            var result = new HashSet<string>();
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                return result;
+            }
+
+            foreach (var part in raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                var normalized = NormalizePhone(part);
+                if (normalized != null)
+                {
+                    result.Add(normalized);
+                }
+            }
+
+            return result;
+        }
+    }
+
     // Searches contacts for the phone and tries to return a linked lead id
     public async Task<IEnumerable<long>> FindLeadByPhoneNumberAsync(string phoneNumber)
     {
+        // Искомый номер сам является номером компании — искать нечего:
+        // любой найденный контакт будет контактом самой компании.
+        var normalizedSearch = NormalizePhone(phoneNumber);
+        if (normalizedSearch != null && ExcludedCompanyNumbers.Contains(normalizedSearch))
+        {
+            _logger.LogInformation("Lead search skipped: {Number} is a company-own number (CompanyNumbers:Excluded)", phoneNumber);
+            return null;
+        }
+
         var cleanNumber = new string(phoneNumber.Where(char.IsDigit).ToArray());
         var response = await _httpClient.GetAsync($"/api/v4/contacts?query={Uri.EscapeDataString(cleanNumber.Substring(1, cleanNumber.Length - 1))}&with=leads");
 
@@ -529,11 +567,32 @@ public class AmoCrmService
             return null;
         }
 
-        IEnumerable<long> leadsids;
-        if (contact.Embedded.Contacts.Any(c => c.Embedded.Leads != null && c.Embedded.Leads.Any()))
+        // Собственные номера компании (CompanyNumbers:Excluded) заведены в
+        // amoCRM как контакты ("Screen Factory FL" и т.п.) — без фильтра
+        // заметки о звонках уходят в сделки этих контактов, а не клиента.
+        // Контакт, у которого среди PHONE есть исключённый номер, выбрасывается
+        // из кандидатов; если других не осталось — "сделка не найдена".
+        var excluded = ExcludedCompanyNumbers;
+        var contacts = contact.Embedded.Contacts;
+        if (excluded.Count > 0)
         {
-            leadsids = contact.Embedded.Contacts
-                        .Where(c => c.Embedded.Leads != null)
+            var dropped = contacts
+                .Where(c => ExtractNormalizedPhones(new[] { c }).Overlaps(excluded))
+                .ToList();
+            if (dropped.Count > 0)
+            {
+                _logger.LogInformation(
+                    "Lead search for {Number}: ignoring company-own contacts {ContactIds} (CompanyNumbers:Excluded)",
+                    phoneNumber, string.Join(",", dropped.Select(c => c.Id)));
+                contacts = contacts.Except(dropped).ToList();
+            }
+        }
+
+        IEnumerable<long> leadsids;
+        if (contacts.Any(c => c.Embedded?.Leads != null && c.Embedded.Leads.Any()))
+        {
+            leadsids = contacts
+                        .Where(c => c.Embedded?.Leads != null)
                         .SelectMany(c => c.Embedded.Leads)
                         .Select(l => l.Id);
             return leadsids;
