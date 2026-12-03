@@ -73,6 +73,16 @@
   номер из списка → сразу null (no_lead); контакты, у которых в PHONE есть
   номер из списка, выбрасываются из кандидатов; не осталось — null.
   Действует на все пути (POLL/STARTUP/LATE, голосовые, SMS).
+- Это СТРАХОВКА, а не штатный фильтр: все пути передают номер второй
+  стороны (звонки — AmoCrmService.SelectCallCounterpartyNumber, по
+  direction: Inbound→from, Outbound→to; SMS — входящие from, исходящие to;
+  голосовые — from). Номер компании в поиске = warning с path=... (VM/SMS/
+  POLL/STARTUP/LATE + id и from/to), т.е. сигнал недоработки, а не норма.
+- Голосовые: прод, VM id=3597596724037 — RC отдал from=+12395445464 (номер
+  компании) для голосового клиента на основной номер; код уже брал from, не
+  to. Номера клиента в таком сообщении нет — пишется warning
+  reason=from_is_company_number со всеми from/to, причина (переадресация/
+  IVR?) пока не выяснена.
 
 Call log:
 - withRecording=true в call log — решение ПЕРЕСМОТРЕНО (раньше было

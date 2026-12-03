@@ -525,15 +525,48 @@ public class AmoCrmService
         }
     }
 
-    // Searches contacts for the phone and tries to return a linked lead id
-    public async Task<IEnumerable<long>> FindLeadByPhoneNumberAsync(string phoneNumber)
+    public bool IsCompanyNumber(string phone)
     {
-        // Искомый номер сам является номером компании — искать нечего:
-        // любой найденный контакт будет контактом самой компании.
-        var normalizedSearch = NormalizePhone(phoneNumber);
-        if (normalizedSearch != null && ExcludedCompanyNumbers.Contains(normalizedSearch))
+        var normalized = NormalizePhone(phone);
+        return normalized != null && ExcludedCompanyNumbers.Contains(normalized);
+    }
+
+    // Номер второй стороны (клиента) для записи call log: входящий — from,
+    // исходящий — to. Раньше выбор шёл по "у from нет extensionId", что
+    // совпадает с направлением для обычных внешних звонков, но для
+    // исходящих без extensionId у from (или входящих с ним) давало номер
+    // компании. Если direction не пришёл — старая эвристика.
+    public static string SelectCallCounterpartyNumber(RingCentral.CallLogRecord record)
+    {
+        if (string.Equals(record.direction, "Inbound", StringComparison.OrdinalIgnoreCase))
         {
-            _logger.LogInformation("Lead search skipped: {Number} is a company-own number (CompanyNumbers:Excluded)", phoneNumber);
+            return record.from?.phoneNumber;
+        }
+
+        if (string.Equals(record.direction, "Outbound", StringComparison.OrdinalIgnoreCase))
+        {
+            return record.to?.phoneNumber;
+        }
+
+        return record.from?.extensionId == null
+            ? record.from?.phoneNumber
+            : record.to?.phoneNumber;
+    }
+
+    // Searches contacts for the phone and tries to return a linked lead id.
+    // context — откуда вызов (VM/SMS/POLL/STARTUP/LATE + id), только для лога.
+    public async Task<IEnumerable<long>> FindLeadByPhoneNumberAsync(string phoneNumber, string context = null)
+    {
+        // Все пути передают номер второй стороны (клиента). Если сюда всё же
+        // пришёл номер компании — это недоработка выбора номера в вызывающем
+        // пути (или RC отдал номер компании как номер собеседника): warning
+        // с контекстом, сделка не ищется — иначе заметка уйдёт в карточку
+        // самой компании.
+        if (IsCompanyNumber(phoneNumber))
+        {
+            _logger.LogWarning(
+                "Lead search skipped: counterparty number {Number} is a company-own number (CompanyNumbers:Excluded) path={Context} — number selection bug or RC reported company number as counterparty",
+                phoneNumber, context ?? "unknown");
             return null;
         }
 
@@ -582,8 +615,8 @@ public class AmoCrmService
             if (dropped.Count > 0)
             {
                 _logger.LogInformation(
-                    "Lead search for {Number}: ignoring company-own contacts {ContactIds} (CompanyNumbers:Excluded)",
-                    phoneNumber, string.Join(",", dropped.Select(c => c.Id)));
+                    "Lead search for {Number}: ignoring company-own contacts {ContactIds} (CompanyNumbers:Excluded) path={Context}",
+                    phoneNumber, string.Join(",", dropped.Select(c => c.Id)), context ?? "unknown");
                 contacts = contacts.Except(dropped).ToList();
             }
         }
@@ -1932,9 +1965,7 @@ public class AmoCrmService
             return CallProcessingResult.Error;
         }
 
-        var searchNumber = record.from.extensionId == null
-            ? record.from.phoneNumber
-            : record.to.phoneNumber;
+        var searchNumber = SelectCallCounterpartyNumber(record);
 
         if (string.IsNullOrWhiteSpace(searchNumber))
         {
@@ -1950,7 +1981,8 @@ public class AmoCrmService
                 return CallProcessingResult.Duplicate;
             }
 
-            var candidateLeads = await FindLeadByPhoneNumberAsync(searchNumber);
+            var candidateLeads = await FindLeadByPhoneNumberAsync(searchNumber,
+                $"{logPrefix} id={record.id} dir={record.direction} result={record.result} from={record.from.phoneNumber}(ext:{record.from.extensionId ?? "-"}) to={record.to.phoneNumber}(ext:{record.to.extensionId ?? "-"})");
             if (candidateLeads == null)
             {
                 _logger.LogInformation("{Prefix} id={Id} number={Number} lead=none action=no_lead", logPrefix, record.id, searchNumber);

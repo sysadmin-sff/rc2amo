@@ -198,9 +198,7 @@ public class LateAttachService : BackgroundService
                 ? null
                 : ParseStartUtc(record.startTime);
 
-            var searchNumber = record.from?.extensionId == null
-                ? record.from?.phoneNumber
-                : record.to?.phoneNumber;
+            var searchNumber = AmoCrmService.SelectCallCounterpartyNumber(record);
 
             _logger.LogInformation("LATE id={Id} number={Number} result={Result} age_h={AgeH:F1}", record.id, searchNumber, record.result, ageHours);
 
@@ -309,9 +307,7 @@ public class LateAttachService : BackgroundService
             return false;
         }
 
-        var searchNumber = record.from.extensionId == null
-            ? record.from.phoneNumber
-            : record.to.phoneNumber;
+        var searchNumber = AmoCrmService.SelectCallCounterpartyNumber(record);
 
         var normalized = AmoCrmService.NormalizePhone(searchNumber);
         return normalized != null && phones.Contains(normalized);

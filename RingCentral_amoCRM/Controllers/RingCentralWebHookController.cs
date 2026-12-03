@@ -423,6 +423,22 @@ public class RingCentralWebHookController : ControllerBase
             return;
         }
 
+        // Голосовое берёт номер звонившего из from (не to). Если RC отдал в
+        // from номер компании (прод, VM id=3597596724037: from=+12395445464,
+        // голосовое клиента на основной номер) — номер клиента в сообщении
+        // утерян, искать сделку не по чему. Логируем всё, что RC отдал о
+        // сторонах, чтобы понять, откуда такой from (переадресация/IVR и т.п.).
+        if (_amoService.IsCompanyNumber(callerNumber))
+        {
+            _logger.LogWarning(
+                "VM id={Id} number={Number} lead=none action=no_lead transcript={Transcript} reason=from_is_company_number fromName={FromName} fromExt={FromExt} to={To}",
+                voicemailId, callerNumber, hasTranscript ? "yes" : "no",
+                callerName ?? "-", msg.from?.extensionNumber ?? "-",
+                string.Join(";", msg.to?.Select(t => $"{t.phoneNumber ?? "-"}/{t.extensionNumber ?? "-"}/{t.name ?? "-"}")
+                    ?? Enumerable.Empty<string>()));
+            return;
+        }
+
         if (_amoService.IsExpired())
         {
             await _amoService.InitializeAsync();
@@ -431,7 +447,7 @@ public class RingCentralWebHookController : ControllerBase
         IEnumerable<long> candidateLeads;
         try
         {
-            candidateLeads = await _amoService.FindLeadByPhoneNumberAsync(callerNumber);
+            candidateLeads = await _amoService.FindLeadByPhoneNumberAsync(callerNumber, $"VM id={voicemailId}");
         }
         catch (Exception ex)
         {
@@ -588,7 +604,8 @@ public class RingCentralWebHookController : ControllerBase
         }
 
         // 1. Ищем ID сделок по номеру телефона
-        IEnumerable<long> candidateLeads = await _amoService.FindLeadByPhoneNumberAsync(searchNumber);
+        IEnumerable<long> candidateLeads = await _amoService.FindLeadByPhoneNumberAsync(searchNumber,
+            $"SMS id={smsId} dir={(isOutbound ? "Outbound" : "Inbound")} from={fromNumber ?? "-"} to={toNumber ?? "-"}");
         if (candidateLeads == null)
         {
             _logger.LogInformation("No leads found for SMS number {Number}", searchNumber);
